@@ -243,6 +243,64 @@ async def test_next_defrost_after_abnormal_opens_new_cycle(app_client):
     assert cycles[0].ended_at is not None
 
 
+async def _old_abnormal_cycle(uid, started, *, off_at=None):
+    """An abnormal cycle left without an end by versions before 0.9.15, and
+    optionally the persisted "off" sample of its defrost."""
+    from app.models import EntityAssignment, EntityRole, StateSample
+
+    factory = db_module.get_session_factory()
+    async with factory() as s:
+        s.add(DefrostCycle(
+            storage_unit_id=uid, source_entity_id="switch.kh_defrost", started_at=started,
+            status="abnormal", classification="abnormal_defrost",
+            triggering_rule="room_envelope_exceeded",
+        ))
+        if off_at is not None:
+            aid = await s.scalar(select(EntityAssignment.id).where(
+                EntityAssignment.storage_unit_id == uid,
+                EntityAssignment.role == EntityRole.defrost.value,
+            ))
+            s.add(StateSample(
+                storage_unit_id=uid, entity_assignment_id=aid, entity_id="switch.kh_defrost",
+                role="defrost", event_timestamp=off_at, received_timestamp=off_at,
+                raw_state="off", normalized_bool=False, quality="valid", source="reconcile",
+            ))
+        await s.commit()
+
+
+@pytest.mark.asyncio
+async def test_old_abnormal_cycle_closed_at_its_real_defrost_end(app_client):
+    """A lingering abnormal cycle from months ago ends at its own defrost's "off",
+    not at the evaluation that closes it (that drew months of defrost)."""
+    unit = await _make_unit(app_client)
+    uid = unit["id"]
+    eng = _engine(app_client)
+    old_start = T0 - timedelta(days=120)
+    await _old_abnormal_cycle(uid, old_start, off_at=old_start + timedelta(minutes=25))
+    await _old_abnormal_cycle(uid, T0 - timedelta(days=90))  # no sample left
+    await _feed(eng, [_r(uid, T0, value=5.0, defrost_on=False)])
+    ends = {_utc_naive(c.started_at): _utc_naive(c.ended_at) for c in await _cycles(uid)}
+    assert ends[old_start] == old_start + timedelta(minutes=25)
+    assert ends[T0 - timedelta(days=90)] == T0 - timedelta(days=90)
+
+
+@pytest.mark.asyncio
+async def test_old_abnormal_cycle_does_not_swallow_a_new_defrost(app_client):
+    unit = await _make_unit(app_client)
+    uid = unit["id"]
+    eng = _engine(app_client)
+    old_start = T0 - timedelta(days=2)
+    await _old_abnormal_cycle(uid, old_start, off_at=old_start + timedelta(minutes=25))
+    await _feed(eng, [
+        _r(uid, T0, value=5.0, defrost_on=True),
+        _r(uid, T0 + timedelta(minutes=15), value=6.0, defrost_on=False),
+        _r(uid, T0 + timedelta(minutes=20), value=5.0, defrost_on=False),
+    ])
+    cycles = sorted(await _cycles(uid), key=lambda c: _utc_naive(c.started_at))
+    assert [c.status for c in cycles] == ["abnormal", "completed"]
+    assert _utc_naive(cycles[0].ended_at) == old_start + timedelta(minutes=25)
+
+
 @pytest.mark.asyncio
 async def test_room_envelope_exceeded_coexists_with_temperature_incident(app_client):
     unit = await _make_unit(app_client)

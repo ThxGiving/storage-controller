@@ -1,6 +1,12 @@
 # Current status
 
-_Last updated: 2026-12-05 (release 0.9.15)._
+_Last updated: 2026-12-05 (release 0.9.16)._
+
+## 0.9.16 — real end for lingering abnormal cycles
+
+- 0.9.15 set `ended_at = now` on every lingering abnormal cycle (some from June) → charts drew months of defrost on all units. Now `ended_at` = first persisted defrost `off` sample (by unit + role) within `LINGERING_MAX_SECONDS` (6 h) after `started_at`; without one: `now` only for the cycle whose defrost just ended (≤ 6 h old), otherwise `started_at` (zero length).
+- Migration `0014_abnormal_cycle_end` repairs existing rows (abnormal, `recovery_started_at IS NULL`, ended) with the same rule.
+- Tests: `test_old_abnormal_cycle_closed_at_its_real_defrost_end`, `test_old_abnormal_cycle_does_not_swallow_a_new_defrost`.
 
 ## 0.9.15 — one cycle per abnormal defrost
 

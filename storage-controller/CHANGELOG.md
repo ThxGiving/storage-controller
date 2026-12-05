@@ -2,6 +2,12 @@
 
 All notable changes to the Refrigeration Logbook App are documented here.
 
+## 0.9.16 — 2026-12-05
+
+### Fixed
+
+- **Graph zeigte wochenlang „Abtauung“ nach dem Update auf 0.9.15** — 0.9.15 hat alle seit dem Sommer offen gebliebenen abnormalen Abtauzyklen beim ersten Lauf abgeschlossen, aber mit der Uhrzeit des Updates als Ende. Zyklen von Juni bis November reichten dadurch bis zum Update-Tag, und die Temperaturgraphen aller Kühlstellen waren durchgehend als Abtauung hinterlegt. Ein abnormaler Zyklus endet jetzt mit dem ersten gespeicherten „Aus“ seiner Abtauung (höchstens 6 Stunden nach dem Start); fehlt dieser Messpunkt (ältere Rohdaten bereits bereinigt), bekommt der Zyklus die Länge null. Die Datenbank-Migration `0014_abnormal_cycle_end` korrigiert die betroffenen Zyklen beim Start auf dieselbe Weise.
+
 ## 0.9.15 — 2026-12-05
 
 ### Fixed

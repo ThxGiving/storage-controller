@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -60,6 +60,9 @@ FALLBACK_MAX_RECOVERY_SECONDS = 5400  # 90 min
 # lower limit), recovery is considered complete once the room returns to within
 # this margin of its pre-defrost baseline temperature.
 RECOVERY_BASELINE_MARGIN_C = 1.0
+# An abnormal cycle older than this when its defrost is seen off without a
+# persisted "off" sample is not closed at "now" (its real end is unknown).
+LINGERING_MAX_SECONDS = 6 * 3600
 
 
 @dataclass
@@ -510,9 +513,9 @@ class IncidentEngine:
             ).all()
             if lingering:
                 current = lingering[0]
-                if r.defrost_on and await self._defrost_on_since(
+                if r.defrost_on and await self._defrost_end_after(
                     session, r, current.started_at
-                ):
+                ) is None:
                     if valid_room and (
                         current.peak_room_temperature_c is None
                         or r.normalized_c > current.peak_room_temperature_c
@@ -525,9 +528,22 @@ class IncidentEngine:
                         current.peak_evaporator_temperature_c = r.evaporator_c
                     return DefrostContext(in_window=True)
                 # That defrost is over (or this is a later one and the old cycle
-                # was never closed): close every lingering abnormal cycle.
+                # was never closed): close every lingering abnormal cycle at the
+                # real end of its defrost — the first persisted "off" after its
+                # start — never at "now", which would stretch an old cycle over
+                # months. Without such a sample the end is unknown: zero length.
                 for old in lingering:
-                    old.ended_at = now
+                    end = await self._defrost_end_after(session, r, old.started_at)
+                    if end is None:
+                        # The "off" of a defrost that has only just ended may not be
+                        # persisted yet; anything older without a sample is unknown.
+                        recent = (now - ensure_utc(old.started_at)).total_seconds()
+                        just_ended = old is current and not r.defrost_on
+                        if just_ended and recent <= LINGERING_MAX_SECONDS:
+                            end = now
+                        else:
+                            end = old.started_at
+                    old.ended_at = end
                 self._diag(r.defrost_entity_id, r.storage_unit_id, diag.CYCLE_ENDED)
 
         # Rising edge: open a cycle. If the defrost was already "on" well before
@@ -701,24 +717,25 @@ class IncidentEngine:
 
         return DefrostContext(in_window=in_window, suppress_high=suppress)
 
-    async def _defrost_on_since(
+    async def _defrost_end_after(
         self, session: AsyncSession, r: UnitReading, since: datetime
-    ) -> bool:
-        """True unless a persisted "off" sample of the defrost entity lies after
-        ``since`` — i.e. the defrost that started then may still be the one running.
-        Without a known assignment there is nothing to check against."""
-        if r.defrost_assignment_id is None:
-            return True
-        off_after = await session.scalar(
-            select(StateSample.id)
+    ) -> datetime | None:
+        """Time of the first persisted defrost "off" sample of this unit within
+        LINGERING_MAX_SECONDS after ``since`` — the end of the defrost that started
+        then — or None while no such sample exists (that defrost may still be
+        running, or its samples were pruned)."""
+        return await session.scalar(
+            select(StateSample.event_timestamp)
             .where(
-                StateSample.entity_assignment_id == r.defrost_assignment_id,
+                StateSample.storage_unit_id == r.storage_unit_id,
+                StateSample.role == EntityRole.defrost.value,
                 StateSample.normalized_bool.is_(False),
                 StateSample.event_timestamp > since,
+                StateSample.event_timestamp <= since + timedelta(seconds=LINGERING_MAX_SECONDS),
             )
+            .order_by(StateSample.event_timestamp)
             .limit(1)
         )
-        return off_after is None
 
     def _mark_cycle_abnormal(
         self,
