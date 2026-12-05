@@ -1,6 +1,12 @@
 # Current status
 
-_Last updated: 2026-10-20 (release 0.9.14)._
+_Last updated: 2026-12-05 (release 0.9.15)._
+
+## 0.9.15 — one cycle per abnormal defrost
+
+- `_evaluate_defrost`: a cycle marked `abnormal` while the defrost is still on (duration/envelope exceeded) has no `ended_at`; it is now kept as the cycle of that defrost (peaks tracked, `in_window`) instead of a new `reconstructed` cycle being opened every tick. Defrost off (or a persisted `off` sample after its start → a later defrost) sets `ended_at` on all lingering abnormal cycles.
+- Trigger: Connies KH1 night defrosts (22–24 min) exceeded the approved summer model (1276 s); model re-approved 2026-12-05 with `max_defrost_seconds` 1800. Duplicate rows (e.g. cycles 1325–1329, 1334/1335) stay in the DB as history; they get `ended_at` on the first tick after upgrade.
+- Tests: `test_abnormal_defrost_keeps_one_cycle_while_defrost_runs`, `test_next_defrost_after_abnormal_opens_new_cycle`.
 
 ## 0.9.14 — controller connection role (branch `fix/stale-connectivity`, not yet released)
 

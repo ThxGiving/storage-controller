@@ -491,6 +491,45 @@ class IncidentEngine:
         )
         valid_room = r.quality == Quality.valid.value and r.normalized_c is not None
 
+        # A cycle marked abnormal while the defrost was still running (duration or
+        # envelope exceeded) is no longer "open", but the physical defrost goes on.
+        # It must stay the one cycle for this defrost: without this, every tick
+        # until the defrost ends opened a fresh "reconstructed" cycle (started at
+        # the same "on" sample, so instantly over the duration limit again).
+        if cycle is None:
+            lingering = (
+                await session.scalars(
+                    select(DefrostCycle)
+                    .where(
+                        DefrostCycle.storage_unit_id == r.storage_unit_id,
+                        DefrostCycle.status == DefrostStatus.abnormal.value,
+                        DefrostCycle.ended_at.is_(None),
+                    )
+                    .order_by(DefrostCycle.started_at.desc())
+                )
+            ).all()
+            if lingering:
+                current = lingering[0]
+                if r.defrost_on and await self._defrost_on_since(
+                    session, r, current.started_at
+                ):
+                    if valid_room and (
+                        current.peak_room_temperature_c is None
+                        or r.normalized_c > current.peak_room_temperature_c
+                    ):
+                        current.peak_room_temperature_c = r.normalized_c
+                    if r.evaporator_c is not None and (
+                        current.peak_evaporator_temperature_c is None
+                        or r.evaporator_c > current.peak_evaporator_temperature_c
+                    ):
+                        current.peak_evaporator_temperature_c = r.evaporator_c
+                    return DefrostContext(in_window=True)
+                # That defrost is over (or this is a later one and the old cycle
+                # was never closed): close every lingering abnormal cycle.
+                for old in lingering:
+                    old.ended_at = now
+                self._diag(r.defrost_entity_id, r.storage_unit_id, diag.CYCLE_ENDED)
+
         # Rising edge: open a cycle. If the defrost was already "on" well before
         # this first observation (app restart / WS gap), reconstruct an
         # approximate start from the last persisted "on" sample instead of now.
@@ -661,6 +700,25 @@ class IncidentEngine:
                 cycle.classification = DefrostClassification.expected_defrost_excursion.value
 
         return DefrostContext(in_window=in_window, suppress_high=suppress)
+
+    async def _defrost_on_since(
+        self, session: AsyncSession, r: UnitReading, since: datetime
+    ) -> bool:
+        """True unless a persisted "off" sample of the defrost entity lies after
+        ``since`` — i.e. the defrost that started then may still be the one running.
+        Without a known assignment there is nothing to check against."""
+        if r.defrost_assignment_id is None:
+            return True
+        off_after = await session.scalar(
+            select(StateSample.id)
+            .where(
+                StateSample.entity_assignment_id == r.defrost_assignment_id,
+                StateSample.normalized_bool.is_(False),
+                StateSample.event_timestamp > since,
+            )
+            .limit(1)
+        )
+        return off_after is None
 
     def _mark_cycle_abnormal(
         self,

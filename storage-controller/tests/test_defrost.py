@@ -198,6 +198,52 @@ async def test_defrost_duration_exceeded_creates_abnormal(app_client):
 
 
 @pytest.mark.asyncio
+async def test_abnormal_defrost_keeps_one_cycle_while_defrost_runs(app_client):
+    """After a cycle is marked abnormal the defrost goes on. Further ticks must
+    track that same cycle (peaks) instead of opening a new cycle per tick, and the
+    cycle gets its end once the defrost switches off."""
+    unit = await _make_unit(app_client)
+    uid = unit["id"]
+    eng = _engine(app_client)
+    await _feed(eng, [
+        _r(uid, T0, value=6.0, defrost_on=True),
+        _r(uid, T0 + timedelta(minutes=31), value=7.0, defrost_on=True),  # > 30 min -> abnormal
+        _r(uid, T0 + timedelta(minutes=32), value=7.5, defrost_on=True, evap=14.0),
+        _r(uid, T0 + timedelta(minutes=33), value=7.9, defrost_on=True),
+        _r(uid, T0 + timedelta(minutes=34), value=6.0, defrost_on=False),  # defrost ends
+    ])
+    cycles = await _cycles(uid)
+    assert len(cycles) == 1
+    c = cycles[0]
+    assert c.status == "abnormal"
+    assert c.triggering_rule == "defrost_duration_exceeded"
+    assert c.peak_room_temperature_c == 7.9
+    assert c.peak_evaporator_temperature_c == 14.0
+    assert _utc_naive(c.ended_at) == T0 + timedelta(minutes=34)
+    incs = [i for i in await _incidents(uid) if i.type == IncidentType.abnormal_defrost.value]
+    assert len(incs) == 1
+    assert incs[0].state == "closed"
+
+
+@pytest.mark.asyncio
+async def test_next_defrost_after_abnormal_opens_new_cycle(app_client):
+    unit = await _make_unit(app_client)
+    uid = unit["id"]
+    eng = _engine(app_client)
+    await _feed(eng, [
+        _r(uid, T0, value=6.0, defrost_on=True),
+        _r(uid, T0 + timedelta(minutes=31), value=6.0, defrost_on=True),   # abnormal
+        _r(uid, T0 + timedelta(minutes=35), value=5.0, defrost_on=False),  # ends
+        _r(uid, T0 + timedelta(hours=12), value=5.0, defrost_on=True),     # next defrost
+        _r(uid, T0 + timedelta(hours=12, minutes=15), value=6.0, defrost_on=False),
+        _r(uid, T0 + timedelta(hours=12, minutes=20), value=5.0, defrost_on=False),
+    ])
+    cycles = sorted(await _cycles(uid), key=lambda c: c.id)
+    assert [c.status for c in cycles] == ["abnormal", "completed"]
+    assert cycles[0].ended_at is not None
+
+
+@pytest.mark.asyncio
 async def test_room_envelope_exceeded_coexists_with_temperature_incident(app_client):
     unit = await _make_unit(app_client)
     uid = unit["id"]

@@ -2,6 +2,12 @@
 
 All notable changes to the Refrigeration Logbook App are documented here.
 
+## 0.9.15 — 2026-12-05
+
+### Fixed
+
+- **Doppelte Abtauzyklen nach einer abnormalen Abtauung** — wurde eine Abtauung während sie noch lief als abnormal eingestuft (z. B. „Abtaudauer überschritten“), legte die App bis zum Ende der Abtauung bei jeder Auswertung einen weiteren, sofort wieder abnormalen Zyklus an (in einer Nacht mindestens sechs Einträge für dieselbe Abtauung, alle ohne Ende). Jetzt bleibt es bei einem Zyklus: Höchstwerte von Raum und Verdampfer werden bis zum Ende der Abtauung weiter erfasst, und der Zyklus erhält beim Ausschalten der Abtauung seine Endzeit. Ältere offene abnormale Zyklen werden bei der nächsten Auswertung ohne laufende Abtauung abgeschlossen. Benachrichtigungen waren nicht betroffen (der Vorfall wurde nur einmal geöffnet).
+
 ## 0.9.14 — 2026-10-20
 
 ### Added
